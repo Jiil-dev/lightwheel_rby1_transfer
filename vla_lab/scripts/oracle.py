@@ -10,6 +10,13 @@ No recovery: there is no re-grasp, no noise and no retry. If a sub-motion does n
 the plan simply continues, and the attempt is discarded when success_original never latches.
 The oracle has no random numbers; the layout seed alone determines the attempt.
 
+Optional approach offset (Oracle(env, approach_offset=r), off by default): on the way to an object
+grasp the *executed* hand is led off sideways by a random offset of up to r metres (drawn from the
+layout seed), which is taken out again before the fingers reach the object. Oracle.step() still
+returns the unperturbed goals; Oracle.executed() gives the goals to execute. The collector records
+the unperturbed command as the action (noise-injection demonstrations: the hand is seen off target,
+the label points at the object).
+
 TCP frame (kinematics.build_rby): x = finger closing axis, z = back toward the wrist, so the
 fingers point along -z ("approach" direction).
 """
@@ -45,10 +52,19 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
+OFFSET_BAND = (0.06, 0.10)  # the approach offset fades out between these heights (m) above the grasp point
+OFFSET_SEED = 20261129      # the offsets are drawn from default_rng([layout seed, task number, OFFSET_SEED])
+
+
 class Oracle:
-    def __init__(self, env):
+    def __init__(self, env, approach_offset=0.0):
         self.env = env
         self.task = env.task
+        self.approach_offset = float(approach_offset)
+        self.offset = {"left": np.zeros(3), "right": np.zeros(3)}  # executed TCP goal = desired + offset
+        self.pert = {"left": None, "right": None}
+        self.rng = np.random.default_rng([int(env.seed), int(self.task[1:]), OFFSET_SEED])
+        self.offsets_drawn = []  # one row per perturbed grasp approach (for the attempt log)
         self.desired = {s: env.target_pose(s) for s in ["left", "right"]}
         self.active = {"left": False, "right": False}
         self.joint_goal = {"left": None, "right": None}  # set during joint-space moves
@@ -70,6 +86,7 @@ class Oracle:
             except StopIteration:
                 self.done = True
                 self.stage = "hold"
+        self._update_offset()
         self.last_delta = np.zeros(6)
         for s in ["left", "right"]:
             dp = self.desired[s][0] - before[s][0]
@@ -79,6 +96,46 @@ class Oracle:
                 self.last_side = s
         return {s: ({"joints": self.joint_goal[s]} if self.joint_goal[s] is not None
                     else self.desired[s] if self.active[s] else None) for s in ["left", "right"]}
+
+    def executed(self, goals):
+        """Goals to execute: `goals` (from step()) with the approach offset added to the TCP position."""
+        out = dict(goals)
+        for s, g in goals.items():
+            if g is not None and not isinstance(g, dict) and self.offset[s].any():
+                out[s] = (g[0] + self.offset[s], g[1])
+        return out
+
+    def begin_offset(self, side, grasp_point):
+        """Start a perturbed approach of `side` toward `grasp_point` (no-op when approach_offset is 0)."""
+        if self.approach_offset <= 0:
+            return
+        r, th = self.rng.uniform(0.0, self.approach_offset), self.rng.uniform(0.0, 2 * np.pi)
+        delta = np.array([r * np.cos(th), r * np.sin(th), 0.0])
+        p0 = self.desired[side][0].copy()
+        self.pert[side] = {"g": np.asarray(grasp_point, dtype=float).copy(), "delta": delta, "p0": p0, "steps": 0}
+        self.offsets_drawn.append({"side": side, "stage": self.stage, "dx": round(float(delta[0]), 4), "dy": round(float(delta[1]), 4)})
+
+    def end_offset(self, side):
+        self.pert[side] = None
+        self.offset[side] = np.zeros(3)
+
+    def _update_offset(self):
+        """Offset of each hand for the current desired pose: it grows with the horizontal progress of
+        the approach (the hand heads straight for a wrong hover point) and fades out with the height
+        above the grasp point inside OFFSET_BAND (gone before the fingers reach the object)."""
+        lo, hi = OFFSET_BAND
+        for s, pt in self.pert.items():
+            if pt is None:
+                continue
+            pt["steps"] += 1
+            p = self.desired[s][0]
+            d0 = np.linalg.norm(pt["p0"][:2] - pt["g"][:2])
+            if d0 > 0.03:
+                w_in = float(np.clip(1.0 - np.linalg.norm(p[:2] - pt["g"][:2]) / d0, 0.0, 1.0))
+            else:  # the hand starts above the object: ramp in over one second instead
+                w_in = min(1.0, pt["steps"] / FPS)
+            w_out = smooth(float(np.clip((p[2] - pt["g"][2] - lo) / (hi - lo), 0.0, 1.0)))
+            self.offset[s] = w_in * w_out * pt["delta"]
 
     def command_vector(self):
         """teleop.command row: commanded TCP delta of the moving arm, arm flag, its gripper state."""
@@ -107,12 +164,12 @@ class Oracle:
             self.desired[side] = (p0 + s * (p - p0), R0 @ pin.exp3(s * w))
             yield
         for _ in range(int(settle * FPS)):
-            if np.linalg.norm(self.tcp(side)[0] - p) < tol:
+            if np.linalg.norm(self.tcp(side)[0] - (p + self.offset[side])) < tol:
                 break
             yield
         pm, Rm = self.tcp(side)
         joints = [round(float(v), 3) for k in self.env.success.arts for v in self.env.fixture_joints(k).values() if abs(v) > 1e-3]
-        self.log.append((self.stage, round(float(np.linalg.norm(pm - p)), 4), round(float(np.linalg.norm(pin.log3(Rm.T @ R))), 3), joints))
+        self.log.append((self.stage, round(float(np.linalg.norm(pm - (p + self.offset[side]))), 4), round(float(np.linalg.norm(pin.log3(Rm.T @ R))), 3), joints))
 
     def moves(self, *gens):
         """Run several move generators in lock-step (e.g. both arms)."""
@@ -199,8 +256,10 @@ def pinch_rim_plan(o, side, obj, rest, rim=0.085, depth=0.02, lift=0.12, clearan
     R = ready_R(o, side) if R is None else R
     c = o.env.object_center(obj)
     g = np.array([c[0] - rim, c[1], c[3] - depth])
+    o.begin_offset(side, g)
     yield from o.move(side, g + clearance * UP, R, stage=stage_prefix + "approach")
     yield from o.move(side, g, R, speed=0.06, tol=0.005, settle=1.5, stage=stage_prefix + "pregrasp")
+    o.end_offset(side)
     yield from o.grip(side, True, 1.2, stage=stage_prefix + "grasp")
     yield from o.move(side, g + lift * UP, R, speed=0.08, stage=stage_prefix + "lift")
     yield from place_held(o, side, obj, rest, R, clearance, place_dz, stage_prefix, release_back=release_back)
@@ -259,8 +318,10 @@ def grasp_top(o, side, obj, R, depth=0.025, clearance=0.10, lift_to=None, stage_
     """Top-down pinch of an upright object (cans, bottle): TCP `depth` below its top, lift."""
     c = o.env.object_center(obj)
     g = np.array([c[0], c[1], c[3] - depth])
+    o.begin_offset(side, g)
     yield from o.move(side, g + clearance * UP, R, stage=stage_prefix + "approach")
     yield from o.move(side, g, R, speed=0.06, tol=0.005, settle=1.5, stage=stage_prefix + "pregrasp")
+    o.end_offset(side)
     yield from o.grip(side, True, 1.2, stage=stage_prefix + "grasp")
     top = g[2] + clearance if lift_to is None else lift_to
     yield from o.move(side, np.array([g[0], g[1], top]), R, speed=0.08, stage=stage_prefix + "lift")
@@ -395,8 +456,11 @@ def pull_drawer(o, side, drawer_body, pull=0.14, side_shift=-0.01, beta=None, ga
     yield from o.move(side, p + 0.06 * UP - 0.06 * np.r_[a[:2], 0.0], R, speed=0.08, stage=stage_prefix + "release_back")
 
 
+T4_PULL = 0.14  # m the hand pulls the T4 drawer handle back (collect_oracle.py --t4-pull overrides it)
+
+
 def plan_T4(o):
-    yield from pull_drawer(o, "left", "Drawer001")
+    yield from pull_drawer(o, "left", "Drawer001", pull=T4_PULL)
     yield from o.home("left")
 
 
@@ -414,9 +478,11 @@ def plan_T7(o):
     rim = size_of(o, "bowl")[0] / 2 - 0.006
     bowl = o.env.object_center("bowl")
     g = np.array([bowl[0] - rim, bowl[1], bowl[3] - 0.02])
+    o.begin_offset(side, g)
     yield from o.move(side, np.r_[g[:2], 1.15], R, stage="bowl:approach")
     yield from o.move(side, g + 0.06 * UP, R, stage="bowl:approach")
     yield from o.move(side, g, R, speed=0.06, tol=0.005, settle=1.5, stage="bowl:pregrasp")
+    o.end_offset(side)
     yield from o.grip(side, True, 1.2, stage="bowl:grasp")
     yield from o.move(side, np.r_[g[:2], 1.15], R, speed=0.08, stage="bowl:lift")
     # Put the bowl in the exposed front part of the opened drawer, clear of the cabinet's top panel.

@@ -32,11 +32,17 @@ p.add_argument("--seed-start", type=int, default=0, help="layout seed of the fir
 p.add_argument("--max-attempts", type=int, help="stop at this many attempts in the output folder, earlier runs included (default: 3 x --num-demos)")
 p.add_argument("--output", type=Path, help="LeRobot output folder (default: $RBY1_DATASETS_ROOT/vla_lab/<task>/oracle)")
 p.add_argument("--joint-speed", type=float, default=0.8, help="arm joint slew limit rad/s (collector default 0.8)")
+p.add_argument("--approach-offset", type=float, default=0.0,
+               help="(experiment) lead the executed hand off sideways by up to this many metres on the way to an object grasp; "
+                    "the recorded action stays the oracle's unperturbed command. 0 = off (the course default)")
+p.add_argument("--t4-pull", type=float, help="(experiment, T4) metres the hand pulls the drawer handle back (default 0.14)")
 p.add_argument("--video", type=Path, help="front-camera mp4 of the first saved demonstration")
 p.add_argument("--video-all", type=Path, help="(debug) folder: front-camera mp4 of every attempt")
 p.add_argument("--video-camera", choices=["front", "head", "grid"], default="front", help="camera for --video/--video-all (grid: front + head + wrists)")
 p.add_argument("--dry-run", action="store_true", help="(debug) do not save raw episodes")
 a = p.parse_args()
+if a.t4_pull is not None and a.task != "T4":
+    p.error("--t4-pull applies to T4 only")
 a.max_attempts = a.max_attempts or 3 * a.num_demos
 output = (a.output or paths.DATASETS / "vla_lab" / a.task / "oracle").expanduser().resolve()
 rawroot = output.with_name(output.name + "_raw")
@@ -54,8 +60,12 @@ app = SimulationApp({"headless": True, "width": 1440, "height": 900, "renderer":
 import numpy as np
 from keyboard_recorder import EpisodeRecorder
 import sim_env
+import oracle as oracle_module
 from oracle import Oracle
 from video import Mp4Writer
+
+if a.t4_pull is not None:
+    oracle_module.T4_PULL = a.t4_pull
 
 video_on = bool(a.video or a.video_all)
 env = sim_env.TaskEnv(app, a.task, joint_speed=a.joint_speed, front_video_size=(1280, 720) if video_on else None)
@@ -73,8 +83,14 @@ if previous and any(r["task"] != a.task for r in previous):
 for ep in rawroot.glob("episode-*/episode.json"):
     if json.loads(ep.read_text())["task"] != a.task:
         p.error(f"{rawroot} holds episodes of another task")
-metadata = env.recorder_metadata(extra={"oracle": {"script": "vla_lab/scripts/oracle.py", "joint_speed": a.joint_speed,
-                                                   "recovery": "none (first try only)"}})
+oracle_info = {"script": "vla_lab/scripts/oracle.py", "joint_speed": a.joint_speed, "recovery": "none (first try only)"}
+if a.approach_offset > 0:  # keys only added when the option is used: default metadata stays as in the course
+    oracle_info["approach_offset"] = {
+        "max_m": a.approach_offset, "fade_band_above_grasp_m": list(oracle_module.OFFSET_BAND), "rng": f"default_rng([seed, task number, {oracle_module.OFFSET_SEED}])",
+        "recorded_action": "the oracle's command without the offset (the executed command includes it)"}
+if a.t4_pull is not None:
+    oracle_info["t4_pull_m"] = a.t4_pull
+metadata = env.recorder_metadata(extra={"oracle": oracle_info})
 rec = EpisodeRecorder(rawroot, metadata)
 saved = sum(1 for r in previous if r["saved"])
 seed = (previous[-1]["seed"] + 1) if previous else a.seed_start
@@ -110,7 +126,8 @@ scene_contacts = {}  # (non-finger link, scene prim) -> same; diagnostics only
 
 def run_attempt(seed, record, writer):
     env.reset(seed)
-    oracle = Oracle(env)
+    oracle = Oracle(env, approach_offset=a.approach_offset)
+    label_target = None  # joint-target track of the recorded command (--approach-offset only)
     self_contacts.clear()
     scene_contacts.clear()
     if record:
@@ -121,14 +138,26 @@ def run_attempt(seed, record, writer):
         q = env.get_q()
         ee = env.fk(q)
         goals = oracle.step()
-        act = env.action(q, goals)
+        if a.approach_offset > 0:
+            # Recorded action: what the oracle commands from this state WITHOUT the offset (one IK step at
+            # the measured q, as always), slew-limited along its own joint-target track so that it moves
+            # like the command of an unperturbed run. Executed action: the same with the offset.
+            # Without an active offset the two tracks coincide and the recorded action is the executed one.
+            executed_target = env.target.copy()
+            env.target = executed_target.copy() if label_target is None else label_target
+            label = env.action(q, goals)
+            label_target = env.target.copy()
+            env.target = executed_target
+            act = env.action(q, oracle.executed(goals))
+        else:
+            act = label = env.action(q, goals)
         if record:
             images, camera_times = env.capture()
             rec.append({
                 "success_original": np.array([env.success.success_original], dtype=np.int64),
                 "observation.state": q.astype(np.float32),
                 "observation.velocity": np.asarray(env.robot.get_joint_velocities(), dtype=np.float32),
-                "action": act.astype(np.float32),
+                "action": label.astype(np.float32),
                 "observation.ee_pose": ee,
                 "teleop.command": oracle.command_vector(),
                 "observation.sim_time": np.array([env.time], dtype=np.float64),
@@ -246,6 +275,8 @@ try:
                  "scene_contacts": {f"{p[0]}|{p[1]}": {"frames": c[0], "max_impulse": round(c[1], 5), "first_frame": c[2]}
                                     for p, c in scene_contacts.items()},
                  "moves": oracle.log}
+        if a.approach_offset > 0:
+            entry["approach_offsets"] = oracle.offsets_drawn
         with log_path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
         print(f"[{a.task}] attempt {attempts} seed {seed}: {'SAVED' if ok else 'FAILED at ' + oracle.stage} "
