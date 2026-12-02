@@ -8,6 +8,11 @@ fixed layout seed (vla_lab/eval_seeds/Txx.json) and ends at success_original or 
 images, the 16-D RB-Y1 state and the task's language instruction, exactly like the training data, and
 its 16-D action is applied as in the collector: arm joint targets directly, gripper 0/1 as the
 open/close command of the slew-limited fingers.
+
+Fovea input (team 07, experiment E): when the model folder holds fovea_windows.json, the policy was
+trained with a fourth image, a fixed window of the front camera image (scripts/fovea.py). The same
+function then cuts that image here, from the front image of this step. The three cameras are
+unchanged. A model folder without the file is evaluated exactly as before.
 """
 import argparse
 import json
@@ -46,6 +51,7 @@ import torch
 from lerobot.policies.factory import make_pre_post_processors
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 import rby1_format as R
+import fovea
 import sim_env
 from video import Mp4Writer
 
@@ -59,6 +65,15 @@ if a.n_action_steps:
     policy.config.n_action_steps = a.n_action_steps
 pre, post = make_pre_post_processors(policy.config, pretrained_path=str(a.policy_path),
                                      preprocessor_overrides={"device_processor": {"device": a.device}})
+# Fourth image only for a model trained with it (the windows file travels in the model folder).
+fovea_cfg = fovea.load(a.policy_path) if (a.policy_path / fovea.FILE).exists() else None
+fovea_window = fovea.window_for(fovea_cfg, a.task) if fovea_cfg is not None else None
+n_images = sum(1 for k in policy.config.input_features if k.startswith("observation.images."))
+if n_images != len(R.CAMERA_KEYS) + (fovea_window is not None):
+    sys.exit(f"The model expects {n_images} images but this evaluation provides {len(R.CAMERA_KEYS) + (fovea_window is not None)} "
+             f"({fovea.FILE} {'found' if fovea_cfg is not None else 'not found'} in {a.policy_path}).")
+if fovea_window is not None:
+    print(f"FOVEA window {fovea_window} of the front image -> observation.images.{fovea.KEY} ({fovea.SIZE} px)", flush=True)
 print(f"POLICY {a.policy_path} loaded in {time.monotonic() - t_load:.1f} s; chunk {policy.config.chunk_size}, "
       f"n_action_steps {policy.config.n_action_steps}; horizon {horizon} steps", flush=True)
 
@@ -70,6 +85,9 @@ def observation():
     for cam, key in R.CAMERA_KEYS.items():
         img = torch.from_numpy(np.ascontiguousarray(images[cam])).permute(2, 0, 1).float() / 255.0
         batch[f"observation.images.{key}"] = img[None]
+    if fovea_window is not None:
+        img = torch.from_numpy(fovea.fovea_image(images["first_person"], fovea_window)).permute(2, 0, 1).float() / 255.0
+        batch[f"observation.images.{fovea.KEY}"] = img[None]
     return batch, q
 
 

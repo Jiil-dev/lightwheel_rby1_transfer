@@ -20,6 +20,11 @@ def validate(root):
     camera_keys = ds.meta.video_keys
     rby1 = ds.meta.robot_type == R.ROBOT_TYPE
     to_raw_cam = {f"observation.images.{v}": k for k, v in R.CAMERA_KEYS.items()}
+    # team 07, experiment E: observation.images.fovea is a fixed window of the front image (fovea.py)
+    fovea_cfg = json.loads((root / "meta/keyboard_collection.json").read_text()).get("fovea")
+    if fovea_cfg is not None:
+        import fovea
+        to_raw_cam["observation.images." + fovea.KEY] = "first_person"
     details = []
     max_mse = 0.0
     assert len(history) == ds.meta.total_episodes == len(episodes)
@@ -59,6 +64,8 @@ def validate(root):
                     reference = np.asarray(im.convert("RGB"))
                 if rby1:
                     reference = R.adapt_image(reference, cam, m.get("profile") == "rby1")
+                if fovea_cfg is not None and key == "observation.images." + fovea.KEY:
+                    reference = fovea.fovea_image(reference, fovea.window_for(fovea_cfg, m["task"]))
                 reference = reference.astype(float)
                 assert tuple(item[key].shape) == (3, *reference.shape[:2]), (key, tuple(item[key].shape))
                 got = item[key].permute(1, 2, 0).numpy() * 255

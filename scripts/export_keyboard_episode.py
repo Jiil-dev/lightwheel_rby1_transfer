@@ -13,8 +13,10 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 import rby1_format as R
 
 
-def rby1_frames(raw, m, a):
-    """Features and per-frame arrays/images in the RB-Y1 layout (resampled to 15 fps if needed)."""
+def rby1_frames(raw, m, a, fovea_cfg=None):
+    """Features and per-frame arrays/images in the RB-Y1 layout (resampled to 15 fps if needed).
+    fovea_cfg (team 07, experiment E; see fovea.py): adds observation.images.fovea, a fixed window of
+    the front image enlarged to fovea.SIZE. None (the default) leaves the course layout unchanged."""
     obs_idx, act_idx = R.resample_indices(len(a["observation.state"]), m["fps"])
     state = R.state16(a["observation.state"], m["joint_names"])[obs_idx]
     action = R.action16(a["action"], m["joint_names"])[act_idx]
@@ -25,6 +27,11 @@ def rby1_frames(raw, m, a):
     for cam, key in R.CAMERA_KEYS.items():
         features["observation.images." + key] = {"dtype": "video", "shape": (*R.IMAGE_SHAPES[key], 3), "names": ["height", "width", "channels"]}
     rendered = m.get("profile") == "rby1"
+    window = None
+    if fovea_cfg is not None:
+        import fovea
+        window = fovea.window_for(fovea_cfg, m["task"])
+        features["observation.images." + fovea.KEY] = {"dtype": "video", "shape": (fovea.SIZE, fovea.SIZE, 3), "names": ["height", "width", "channels"]}
 
     def frames():
         for j, (o, act, st) in enumerate(zip(obs_idx, action, state)):
@@ -32,9 +39,13 @@ def rby1_frames(raw, m, a):
             for cam, key in R.CAMERA_KEYS.items():
                 with Image.open(raw / cam / f"{o:06d}.png") as im:
                     f["observation.images." + key] = R.adapt_image(np.asarray(im.convert("RGB")), cam, rendered)
+            if window is not None:
+                f["observation.images." + fovea.KEY] = fovea.fovea_image(f["observation.images." + R.CAMERA_KEYS["first_person"]], window)
             yield f
     info = {"raw_fps": m["fps"], "raw_frames": len(a["observation.state"]), "resampled": m["fps"] != R.FPS,
             "wrist_images": "rendered portrait (rby1 profile)" if rendered else "landscape centre-cropped to 3:4 and resized; left rotated 180"}
+    if window is not None:
+        info["fovea_window"] = list(window)
     return features, len(obs_idx), frames, info
 
 
@@ -55,9 +66,11 @@ def sim_frames(raw, m, a):
     return features, n, frames, {"raw_fps": m["fps"], "raw_frames": n, "resampled": False}
 
 
-def export(raw, root, fmt="rby1"):
+def export(raw, root, fmt="rby1", fovea_cfg=None):
     raw = Path(raw)
     root = Path(root)
+    if fovea_cfg is not None and fmt != "rby1":
+        raise ValueError("the fovea image is defined for the rby1 format only")
     root.parent.mkdir(parents=True, exist_ok=True)
     lock = root.with_name(root.name + ".export.lock").open("w")
     fcntl.flock(lock, fcntl.LOCK_EX)  # wait for another running export to finish
@@ -85,7 +98,7 @@ def export(raw, root, fmt="rby1"):
         return
     a = dict(np.load(raw / "trajectory.npz"))
     assert len(a["observation.state"]) == m["frames"] and m["frames"] > 1
-    features, n, frames, conv = (rby1_frames if fmt == "rby1" else sim_frames)(raw, m, a)
+    features, n, frames, conv = rby1_frames(raw, m, a, fovea_cfg) if fmt == "rby1" else sim_frames(raw, m, a)
     fps = R.FPS if fmt == "rby1" else m["fps"]
     vr = m.get("teleop_device", "keyboard") == "quest2_webxr"
     robot_type = R.ROBOT_TYPE if fmt == "rby1" else ("rby1_isaac_vr" if vr else "rby1_isaac_keyboard")
@@ -114,6 +127,11 @@ def export(raw, root, fmt="rby1"):
                 )
             if ds.fps != fps or ds.meta.robot_type != robot_type:
                 raise ValueError(f"Output holds fps={ds.fps}, robot_type={ds.meta.robot_type}; this export is {fmt} (fps={fps}); choose another --output")
+            if set(ds.meta.video_keys) != {k for k, f in features.items() if f["dtype"] == "video"}:
+                raise ValueError(f"Output holds the image streams {sorted(ds.meta.video_keys)}; this export writes "
+                                 f"{sorted(k for k, f in features.items() if f['dtype'] == 'video')} (fovea on/off mismatch?); choose another --output")
+            if old_config.get("fovea") != fovea_cfg:
+                raise ValueError("Output was exported with other fovea windows; choose another --output")
             for k, f in features.items():
                 old = ds.features[k]
                 assert (
@@ -193,7 +211,8 @@ def export(raw, root, fmt="rby1"):
                    **({"vr": m["vr"]} if "vr" in m else {})}
                 | ({"rby1_format": {"fps": R.FPS, "names": R.NAMES, "gripper": "opening normalised 0 (closed) .. 1 (open); action = binary open/close command recovered from the finger targets",
                                     "arm_action": "absolute joint position targets (a_t ~ s_t+1), rad", "cameras": R.CAMERA_KEYS,
-                                    "reference": "rainbowrobotics/icra_0526_compound_rel"}} if fmt == "rby1" else {}),
+                                    "reference": "rainbowrobotics/icra_0526_compound_rel"}} if fmt == "rby1" else {})
+                | ({"fovea": fovea_cfg} if fovea_cfg is not None else {}),   # key only present when the option is used
                 indent=2,
             )
         )

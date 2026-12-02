@@ -39,6 +39,18 @@ p.add_argument(
     action="store_true",
     help="afterwards, check LeRobot data against the raw journals",
 )
+p.add_argument(
+    "--fovea-windows",
+    type=Path,
+    help="(team 07, experiment E) windows JSON (scripts/fovea.py): also write observation.images.fovea, "
+    "a fixed window of the front image. Default: off (the course layout)",
+)
+p.add_argument(
+    "--log-dir",
+    type=Path,
+    help="write each episode's export.log here instead of into its raw folder "
+    "(use with --raw-root when the raw data must stay untouched, e.g. the baseline raw episodes)",
+)
 a = p.parse_args()
 
 output = (
@@ -55,15 +67,28 @@ if not raw_root.is_dir():
 import os, sys
 from export_keyboard_episode import export
 
+fovea_cfg = None
+if a.fovea_windows is not None:
+    import fovea
+    fovea_cfg = fovea.load(a.fovea_windows.expanduser())
+    print(f"Fovea:  {a.fovea_windows} ({len(fovea_cfg['windows'])} windows, {fovea.SIZE} px)")
+if a.log_dir is not None:
+    a.log_dir = a.log_dir.expanduser().resolve()
+    a.log_dir.mkdir(parents=True, exist_ok=True)
+
+
+def log_file(raw):
+    return (a.log_dir / f"{raw.name}.export.log") if a.log_dir is not None else raw / "export.log"
+
 
 def quiet_export(raw):
     """Run one export with process-level stderr (libx264 stats, progress bars) in raw/export.log."""
     sys.stdout.flush(); sys.stderr.flush()
     saved = os.dup(2)
-    with (raw / "export.log").open("w") as log:
+    with log_file(raw).open("w") as log:
         os.dup2(log.fileno(), 2)
         try:
-            export(raw, output, a.format)
+            export(raw, output, a.format, fovea_cfg)
         finally:
             sys.stderr.flush()
             os.dup2(saved, 2)
@@ -100,10 +125,10 @@ for i, raw in enumerate(todo, 1):
     try:
         quiet_export(raw)
     except Exception as e:
-        tail = (raw / "export.log").read_text().splitlines()[-15:]
+        tail = log_file(raw).read_text().splitlines()[-15:]
         print("\n".join(tail), flush=True)
         print(
-            f"Export failed at {raw.name}: {e!r} (full log: {raw / 'export.log'})\n"
+            f"Export failed at {raw.name}: {e!r} (full log: {log_file(raw)})\n"
             "Raw episodes are preserved. If an interrupted-export marker is reported, "
             "move the output folder aside and run this again into a new/empty --output.",
             flush=True,

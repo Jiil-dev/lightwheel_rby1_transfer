@@ -1,0 +1,60 @@
+{
+  "size": 480,
+  "image": [
+    640,
+    480
+  ],
+  "how": "plan addendum DEF revision 1, section 6: the common window measured 1.66 cm (> 1.0 cm), so per-task windows. Object tasks: 160 px square around the usual centre of the grasped object (training demos, frame 0); a task that grasps several objects (T10) gets its first-grasped object (alphabet_soup) [plan change 1]. T4, T5, T6 (no grasped object): 160 px around the handle / door handle / knob, read off demo frames.",
+  "windows": {
+    "T1": [
+      156.5,
+      290.2,
+      160
+    ],
+    "T2": [
+      156.4,
+      293.7,
+      160
+    ],
+    "T3": [
+      144.9,
+      321.2,
+      160
+    ],
+    "T4": [
+      325,
+      150,
+      160
+    ],
+    "T5": [
+      520,
+      195,
+      160
+    ],
+    "T6": [
+      300,
+      320,
+      160
+    ],
+    "T7": [
+      79.4,
+      294.8,
+      160
+    ],
+    "T8": [
+      294.3,
+      312.3,
+      160
+    ],
+    "T9": [
+      162.9,
+      304.9,
+      160
+    ],
+    "T10": [
+      181.5,
+      320.8,
+      160
+    ]
+  }
+}
