@@ -8,6 +8,12 @@ work unchanged. Attempt log: <output>_raw/oracle_attempts.jsonl; summary: oracle
 A successful attempt is still rejected (failure stage "self_contact") if any two robot links touched
 during it, from the PhysX contact report (sim_env.TaskEnv.self_contact). The two fingers of one
 gripper meeting each other when the gripper closes is allowed.
+
+Takeover demonstrations (--takeover-policy, team 07 experiment F; see takeover.py): a trained policy
+drives from the reset exactly as in eval_smolvla.py; at a trigger the oracle takes over from that state
+and finishes. Only the oracle's part is recorded (frames from the takeover on, actions = the oracle's
+commands). A rollout without a usable takeover saves nothing and is logged with its reason
+(no_trigger, close_undecided, policy_succeeded, quota_full:<kind>, drawer_short_held).
 """
 import argparse
 import json
@@ -36,6 +42,15 @@ p.add_argument("--approach-offset", type=float, default=0.0,
                help="(experiment) lead the executed hand off sideways by up to this many metres on the way to an object grasp; "
                     "the recorded action stays the oracle's unperturbed command. 0 = off (the course default)")
 p.add_argument("--t4-pull", type=float, help="(experiment, T4) metres the hand pulls the drawer handle back (default 0.14)")
+p.add_argument("--t9-push", type=float, help="(experiment G, T9) metres past the closed position of the last drawer push (default 0.012)")
+p.add_argument("--takeover-policy", type=Path,
+               help="(experiment F) pretrained_model folder: this policy drives from the reset and the oracle takes over "
+                    "(tasks T2 T3 T7 T10). Replaces --num-demos by the sum of --takeover-quota")
+p.add_argument("--takeover-n-action-steps", type=int, default=10, help="re-planning interval of the driving policy (default 10)")
+p.add_argument("--takeover-quota", default="approach=20,miss=20,held=10", help="demonstrations to save per takeover kind")
+p.add_argument("--takeover-fill", action="store_true",
+               help="when a kind cannot be filled (see --max-attempts), let 'approach' take the remaining places")
+p.add_argument("--takeover-debug", type=Path, help="folder: head-camera frames 10 steps before and at each takeover")
 p.add_argument("--video", type=Path, help="front-camera mp4 of the first saved demonstration")
 p.add_argument("--video-all", type=Path, help="(debug) folder: front-camera mp4 of every attempt")
 p.add_argument("--video-camera", choices=["front", "head", "grid"], default="front", help="camera for --video/--video-all (grid: front + head + wrists)")
@@ -43,6 +58,21 @@ p.add_argument("--dry-run", action="store_true", help="(debug) do not save raw e
 a = p.parse_args()
 if a.t4_pull is not None and a.task != "T4":
     p.error("--t4-pull applies to T4 only")
+if a.t9_push is not None and a.task != "T9":
+    p.error("--t9-push applies to T9 only")
+TAKEOVER_TASKS = ("T2", "T3", "T7", "T10")
+quota = None
+if a.takeover_policy is not None:
+    if a.task not in TAKEOVER_TASKS:
+        p.error(f"--takeover-policy applies to {' '.join(TAKEOVER_TASKS)} only")
+    if a.approach_offset > 0:
+        p.error("--takeover-policy and --approach-offset are separate experiments")
+    quota = {k: int(v) for k, v in (kv.split("=") for kv in a.takeover_quota.split(","))}
+    if set(quota) != {"approach", "miss", "held"}:
+        p.error("--takeover-quota needs approach=..,miss=..,held=..")
+    a.num_demos = sum(quota.values())
+    a.max_attempts = a.max_attempts or 300
+    a.takeover_policy = a.takeover_policy.expanduser().resolve()
 a.max_attempts = a.max_attempts or 3 * a.num_demos
 output = (a.output or paths.DATASETS / "vla_lab" / a.task / "oracle").expanduser().resolve()
 rawroot = output.with_name(output.name + "_raw")
@@ -66,6 +96,8 @@ from video import Mp4Writer
 
 if a.t4_pull is not None:
     oracle_module.T4_PULL = a.t4_pull
+if a.t9_push is not None:
+    oracle_module.T9_PUSH = a.t9_push
 
 video_on = bool(a.video or a.video_all)
 env = sim_env.TaskEnv(app, a.task, joint_speed=a.joint_speed, front_video_size=(1280, 720) if video_on else None)
@@ -90,9 +122,38 @@ if a.approach_offset > 0:  # keys only added when the option is used: default me
         "recorded_action": "the oracle's command without the offset (the executed command includes it)"}
 if a.t4_pull is not None:
     oracle_info["t4_pull_m"] = a.t4_pull
+if a.t9_push is not None:
+    oracle_info["t9_push_m"] = a.t9_push
+policy = None
+if quota is not None:
+    # The driving policy, loaded and stepped exactly as in eval_smolvla.py.
+    from collections import Counter, deque
+    import torch
+    from lerobot.policies.factory import make_pre_post_processors
+    from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+    import rby1_format as R
+    import fovea
+    import takeover
+    policy = SmolVLAPolicy.from_pretrained(str(a.takeover_policy))
+    policy.to("cuda").eval()
+    policy.config.n_action_steps = a.takeover_n_action_steps
+    pre, post = make_pre_post_processors(policy.config, pretrained_path=str(a.takeover_policy),
+                                         preprocessor_overrides={"device_processor": {"device": "cuda"}})
+    arm_idx, _ = R._idx(env.names)
+    instruction = env.meta["Language Instruction"]
+    horizon = int(json.loads((paths.ROOT / "vla_lab/eval_horizons.json").read_text())[a.task])
+    fovea_cfg = fovea.load(a.takeover_policy) if (a.takeover_policy / fovea.FILE).exists() else None
+    fovea_window = fovea.window_for(fovea_cfg, a.task) if fovea_cfg is not None else None
+    oracle_info["takeover"] = {
+        "policy": str(a.takeover_policy), "n_action_steps": a.takeover_n_action_steps, "quota": quota,
+        "targets": takeover.TARGETS[a.task], "trigger_height_range_m": list(takeover.H_RANGE),
+        "rng": f"default_rng([seed, task number, {takeover.SEED}])",
+        "recorded": "frames from the takeover on; actions are the oracle's commands; the policy's part is not recorded"}
+    print(f"TAKEOVER policy {a.takeover_policy} (n_action_steps {a.takeover_n_action_steps}), quota {quota}, horizon {horizon}", flush=True)
 metadata = env.recorder_metadata(extra={"oracle": oracle_info})
 rec = EpisodeRecorder(rawroot, metadata)
 saved = sum(1 for r in previous if r["saved"])
+saved_kind = {k: sum(1 for r in previous if r["saved"] and r.get("takeover", {}).get("kind") == k) for k in ("approach", "miss", "held")}
 seed = (previous[-1]["seed"] + 1) if previous else a.seed_start
 attempts = len(previous)
 if previous:
@@ -124,9 +185,96 @@ self_contacts = {}  # (link, link) -> [frames, max impulse N*s, first frame], cu
 scene_contacts = {}  # (non-finger link, scene prim) -> same; diagnostics only
 
 
-def run_attempt(seed, record, writer):
+def want_kind(seed, attempts_left):
+    """What this rollout waits for: an approach takeover, or the policy's own grasp attempt ("close",
+    which ends as miss or held). Alternates by seed while both are still needed."""
+    need_a = saved_kind["approach"] < quota["approach"]
+    need_c = saved_kind["miss"] < quota["miss"] or saved_kind["held"] < quota["held"]
+    if a.takeover_fill and not need_a and 2 * (a.num_demos - saved) >= attempts_left:
+        return "approach"   # too few attempts left to wait for misses: fill with approach takeovers
+    if need_a and need_c:
+        return "approach" if seed % 2 == 0 else "close"
+    return "approach" if need_a else "close"
+
+
+def policy_phase(seed, want, side, obj, writer):
+    """Reset and let the policy drive until the trigger. Returns (kind or None, reason, steps, info)."""
     env.reset(seed)
-    oracle = Oracle(env, approach_offset=a.approach_offset)
+    policy.reset()
+    torch.manual_seed(seed)
+    trig = takeover.Trigger(env, a.task, side, obj, want, seed)
+    recent = deque(maxlen=11)
+    for step in range(1, horizon + 1):
+        env.success.update()
+        if env.success.success_original:
+            return None, "policy_succeeded", step, trig.info()
+        images, _ = env.capture()
+        q = env.get_q()
+        env.fk(q)
+        recent.append(images["first_person"])
+        kind = trig.check(step)
+        if kind == "undecided":
+            return None, "close_undecided", step, trig.info()
+        if kind is not None:
+            info = trig.info() | {"takeover_time_s": round(env.time, 4), "last_policy_target": env.target.round(5).tolist(),
+                                  "grasp_point": takeover.grasp_point(env, a.task, obj).round(4).tolist(),
+                                  "tcp": env.tcp(side)[0].round(4).tolist(), "object": env.object_center(obj)[:3].round(4).tolist()}
+            if a.takeover_debug is not None:
+                from PIL import Image
+                a.takeover_debug.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(recent[0]).save(a.takeover_debug / f"{a.task}_seed{seed}_{kind}_before{len(recent) - 1}.png")
+                Image.fromarray(recent[-1]).save(a.takeover_debug / f"{a.task}_seed{seed}_{kind}_at.png")
+            return kind, None, step, info
+        batch = {"observation.state": torch.from_numpy(R.state16(q[None], env.names)).float(), "task": [instruction]}
+        for cam, key in R.CAMERA_KEYS.items():
+            batch[f"observation.images.{key}"] = (torch.from_numpy(np.ascontiguousarray(images[cam])).permute(2, 0, 1).float() / 255.0)[None]
+        if fovea_window is not None:
+            batch[f"observation.images.{fovea.KEY}"] = (torch.from_numpy(fovea.fovea_image(images["first_person"], fovea_window)).permute(2, 0, 1).float() / 255.0)[None]
+        with torch.inference_mode():
+            act = post(policy.select_action(pre(batch)))
+        act = act.float().cpu().numpy().reshape(-1)
+        env.target[arm_idx] = act[:14]
+        env.grip_open["right"], env.grip_open["left"] = bool(act[14] > 0.5), bool(act[15] > 0.5)
+        env.finger_step()
+        if writer is not None:
+            writer.frame(view_image(images), f"{a.task} seed {seed} | policy step {step} | waiting for {want}")
+        env.apply(env.target.copy())
+    return None, "no_trigger", horizon, trig.info()
+
+
+class NoTakeover:
+    """Stands in for the oracle in the attempt log when a rollout ended without a recording."""
+    def __init__(self, reason):
+        self.stage, self.log, self.offsets_drawn = reason, [], []
+
+
+def run_takeover(seed, record, writer, attempts_left):
+    want = want_kind(seed, attempts_left)
+    side, obj = takeover.target_for(a.task, seed)
+    kind, reason, steps, info = policy_phase(seed, want, side, obj, writer)
+    tk = {"want": want, "side": side, "object_name": obj, "kind": kind, "policy_steps": steps} | info
+    if kind is not None and saved_kind[kind] >= quota[kind] and not (a.takeover_fill and kind == "approach"):
+        reason = f"quota_full:{kind}"
+    if kind is not None and reason is None:
+        ok, reason = takeover.feasible(env, a.task, obj, kind)
+    if reason is not None:
+        self_contacts.clear()
+        scene_contacts.clear()
+        return False, 0, NoTakeover(reason), tk
+    ok, frames, oracle = run_attempt(seed, record, writer, resume=takeover.takeover_oracle(env, a.task, side, obj, kind))
+    return ok, frames, oracle, tk
+
+
+def run_attempt(seed, record, writer, resume=None):
+    if resume is None:
+        env.reset(seed)
+        oracle = Oracle(env, approach_offset=a.approach_offset)
+    else:
+        # Takeover: the policy already drove from the reset; the oracle resumes from this state.
+        # success.reset() is the collector's "start recording" (latch counters only), so that the
+        # recorded success journal replays to the same result.
+        oracle = resume
+        env.success.reset()
     label_target = None  # joint-target track of the recorded command (--approach-offset only)
     self_contacts.clear()
     scene_contacts.clear()
@@ -250,11 +398,15 @@ try:
         elif not first_video_done:
             writer = Mp4Writer(a.video.with_suffix(".tmp.mp4"), sim_env.FPS)
         t0 = time.monotonic()
-        ok, frames, oracle = run_attempt(seed, not a.dry_run, writer)
+        tk = None
+        if quota is not None:
+            ok, frames, oracle, tk = run_takeover(seed, not a.dry_run, writer, a.max_attempts - attempts)
+        else:
+            ok, frames, oracle = run_attempt(seed, not a.dry_run, writer)
         raw = None
         if ok and not a.dry_run:
             raw = rec.save(success_original=True)
-        elif not a.dry_run:
+        elif not a.dry_run and not isinstance(oracle, NoTakeover):   # nothing was recorded without a takeover
             rec.discard()
         if writer is not None:
             writer.close()
@@ -277,10 +429,16 @@ try:
                  "moves": oracle.log}
         if a.approach_offset > 0:
             entry["approach_offsets"] = oracle.offsets_drawn
+        if tk is not None:
+            entry["takeover"] = tk
+            if ok:
+                saved_kind[tk["kind"]] += 1
         with log_path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
         print(f"[{a.task}] attempt {attempts} seed {seed}: {'SAVED' if ok else 'FAILED at ' + oracle.stage} "
-              f"({frames} frames, {entry['wall_s']} s) | saved {saved}/{a.num_demos}"
+              + (f"[takeover {tk['kind'] or tk['want']} after {tk['policy_steps']} policy steps] " if tk is not None else "")
+              + f"({frames} frames, {entry['wall_s']} s) | saved {saved}/{a.num_demos}"
+              + (f" {saved_kind}" if tk is not None else "")
               + (f" | self contact {sorted(entry['self_contacts'])}" if self_contacts else ""), flush=True)
         seed += 1
 except Exception:
@@ -301,6 +459,12 @@ finally:
                "mean_seconds_saved": round(float(np.mean([r["seconds"] for r in ok_rows])), 2) if ok_rows else None,
                "wall_minutes_this_run": round((time.monotonic() - t_start) / 60, 1),
                "output": str(output), "raw": str(rawroot)}
+    if quota is not None:
+        summary["takeover_saved"] = {k: sum(1 for r in ok_rows if r.get("takeover", {}).get("kind") == k) for k in quota}
+        summary["takeover_dropped"] = {}
+        for r in rows:
+            if not r["saved"] and r["frames"] == 0:
+                summary["takeover_dropped"][r["failure_stage"]] = summary["takeover_dropped"].get(r["failure_stage"], 0) + 1
     (rawroot / "oracle_summary.json").write_text(json.dumps(summary, indent=2))
     print("SUMMARY", json.dumps(summary), flush=True)
     if crashed:  # app.close() ends the process with exit code 0

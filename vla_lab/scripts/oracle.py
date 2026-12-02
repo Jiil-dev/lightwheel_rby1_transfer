@@ -250,14 +250,16 @@ def ready_R(o, side):
 
 
 def pinch_rim_plan(o, side, obj, rest, rim=0.085, depth=0.02, lift=0.12, clearance=0.10,
-                   place_dz=0.01, R=None, stage_prefix="", release_back=0.0):
+                   place_dz=0.01, R=None, stage_prefix="", release_back=0.0, hover=None):
     """Pinch the rim nearest the robot (fingers across the rim wall), lift, carry so the object
-    centre ends above `rest` (its resting centre position), lower and release."""
+    centre ends above `rest` (its resting centre position), lower and release.
+    hover (takeover demonstrations only): height of the first waypoint above the grasp point instead
+    of `clearance`, for a hand that is already part of the way down."""
     R = ready_R(o, side) if R is None else R
     c = o.env.object_center(obj)
     g = np.array([c[0] - rim, c[1], c[3] - depth])
     o.begin_offset(side, g)
-    yield from o.move(side, g + clearance * UP, R, stage=stage_prefix + "approach")
+    yield from o.move(side, g + (clearance if hover is None else hover) * UP, R, stage=stage_prefix + "approach")
     yield from o.move(side, g, R, speed=0.06, tol=0.005, settle=1.5, stage=stage_prefix + "pregrasp")
     o.end_offset(side)
     yield from o.grip(side, True, 1.2, stage=stage_prefix + "grasp")
@@ -314,12 +316,13 @@ def vertical(o, side, close):
     return nearest_yaw(o, side, [frame(-UP, close), frame(-UP, -close)])
 
 
-def grasp_top(o, side, obj, R, depth=0.025, clearance=0.10, lift_to=None, stage_prefix=""):
-    """Top-down pinch of an upright object (cans, bottle): TCP `depth` below its top, lift."""
+def grasp_top(o, side, obj, R, depth=0.025, clearance=0.10, lift_to=None, stage_prefix="", hover=None):
+    """Top-down pinch of an upright object (cans, bottle): TCP `depth` below its top, lift.
+    hover (takeover demonstrations only): height of the first waypoint above the grasp point."""
     c = o.env.object_center(obj)
     g = np.array([c[0], c[1], c[3] - depth])
     o.begin_offset(side, g)
-    yield from o.move(side, g + clearance * UP, R, stage=stage_prefix + "approach")
+    yield from o.move(side, g + (clearance if hover is None else hover) * UP, R, stage=stage_prefix + "approach")
     yield from o.move(side, g, R, speed=0.06, tol=0.005, settle=1.5, stage=stage_prefix + "pregrasp")
     o.end_offset(side)
     yield from o.grip(side, True, 1.2, stage=stage_prefix + "grasp")
@@ -496,6 +499,9 @@ def plan_T7(o):
     yield from o.move(side, T7_CLEAR, stage="retreat")
 
 
+T9_PUSH = 0.012  # m past the closed position of the last T9 drawer push (collect_oracle.py --t9-push overrides it)
+
+
 def plan_T9(o):
     side = "left"
     bowl = o.env.object_center("bowl")
@@ -533,7 +539,7 @@ def plan_T9(o):
     yield from o.move(side, tip2(bar - 0.03) + 0.04 * UP, R2, stage="drawer:regrip_pose")
     yield from o.move(side, tip2(bar - 0.03), R2, speed=0.06, stage="drawer:prepush")
     closed_bar = bar + o.env.drawer_travel("Drawer003")
-    yield from o.move(side, tip2(closed_bar + 0.012), R2, speed=0.05, settle=1.5, stage="drawer:push")
+    yield from o.move(side, tip2(closed_bar + T9_PUSH), R2, speed=0.05, settle=1.5, stage="drawer:push")
     yield from o.move(side, tip2(closed_bar - 0.07) + 0.06 * UP, R2, speed=0.08, stage="drawer:back")
     yield from o.move(side, tip2(closed_bar - 0.07) + 0.16 * UP, R2, speed=0.08, stage="drawer:back")
     # leave the cabinet front before turning the wrist back to READY (turning there drags the drawer)
