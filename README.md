@@ -1,3 +1,105 @@
+# 팀 07 제출: RB-Y1 SmolVLA 성공률 향상 (최종 모델 HN)
+
+> 이 절은 팀 07의 제출 내용입니다. 그 아래의 "Lightwheel RB-Y1 Transfer"부터는 수업 저장소의 원래 README입니다.
+> 팀 07이 바꾸거나 더한 코드는 이 저장소의 커밋으로 볼 수 있습니다(수업 저장소 `cailab-hy/lightwheel_rby1_transfer`의 `6e869d5` 이후).
+
+## 결과
+
+공개 평가 seed(100000~100049, 과업당 50회, 합 500회)로 같은 모델을 3번 평가했습니다.
+
+| 모델 | 1회 | 2회 | 3회 | 성공률 (평균 ± 표준편차) |
+|---|---|---|---|---|
+| baseline (실습 매뉴얼 설정, 25,000 step) | 282 | 288 | 286 | 57.1 ± 0.5 % |
+| **최종: HN + 시작 잡음 0** | 479 | 478 | 475 | **95.5 ± 0.3 %** |
+
+표준편차는 3번의 성공률로 구한 값입니다(3으로 나눔). 2로 나누면(n − 1) baseline ± 0.6 %, HN ± 0.4 %입니다.
+
+| 과업 | T1 | T2 | T3 | T4 | T5 | T6 | T7 | T8 | T9 | T10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| baseline 3회 평균 (%) | 75.3 | 48.7 | 25.3 | 58.7 | 87.3 | 98.7 | 28.0 | 84.0 | 46.0 | 18.7 |
+| HN 3회 평균 (%) | 98.0 | 96.7 | 94.7 | 100.0 | 96.0 | 100.0 | 98.0 | 99.3 | 86.7 | 85.3 |
+
+## 평가 명령 (제출)
+
+가중치(최종 모델 1개의 `pretrained_model` 폴더): **https://huggingface.co/jiildev/rby1-smolvla-team07-hn**
+
+```bash
+cd ~/lightwheel_rby1_transfer          # 이 저장소
+hf download jiildev/rby1-smolvla-team07-hn --local-dir ~/vla_lab_runs/team07_hn/pretrained_model
+./vla_lab/eval_smolvla_r2.sh \
+    --policy-path ~/vla_lab_runs/team07_hn/pretrained_model \
+    --output ~/vla_lab_runs/eval_team07_hn \
+    --noise zero
+```
+
+- `hf`가 없는 `huggingface_hub` 판에서는 `huggingface-cli download`로 같은 인자를 씁니다.
+- 평가기는 `eval_smolvla.sh`와 같은 형식의 `eval_smolvla_r2.sh`입니다. 이 모델은 4번째 영상과 20칸 상태를 받으므로 수업의 `eval_smolvla.sh`로는 돌지 않습니다. `--tasks`, `--episodes` 등 다른 인자는 `eval_smolvla.sh`와 같습니다.
+- 바꾼 추론 설정은 `--noise zero` 하나입니다(flow sampling의 시작 잡음을 0으로). 모델 폴더의 `eval_options.json`도 같은 값을 담고 있습니다. `n_action_steps` 등 나머지는 학습 설정 그대로입니다.
+- 모델 폴더에는 가중치 외에 `fovea_windows.json`(4번째 영상의 과업별 창)과 `object_readout.npz`(물체 위치 읽기)가 있고, 평가기가 이 파일을 찾아 씁니다.
+
+## 최종 모델에 들어간 변경 (6가지)
+
+각 변경은 한 번에 한 요인만 바꾼 통제 실험으로 확인한 뒤 더했습니다.
+
+| | 바꾼 것 | 주요 파일 |
+|---|---|---|
+| A | 학습을 25,000 step에서 100,000 step으로 늘림(cosine 일정도 같은 길이로) | `vla_lab/exp/a_train.sh` |
+| E | 정면 카메라 영상에서 과업별 고정 창(160 px)을 잘라 480 × 480으로 키운 영상을 4번째 입력으로 추가 | `scripts/fovea.py`, `vla_lab/exp/fovea_windows.json`, `vla_lab/exp/e_build.sh` |
+| H | 물체 위치(최대 두 물체의 x, y = 4개 수)를 시작 프레임의 동결된 vision token에서 ridge 회귀로 읽어 상태에 붙임(16칸 → 20칸) | `vla_lab/scripts/object_readout.py`, `add_state_readout.py`, `eval_smolvla_r2.py` |
+| N | T3 오라클의 손 닫는 축을 로봇 좌표 +y(90°)로 고정(기존: 케첩 병의 좁은 축에 맞춤)하고 T3 시범 50개를 새로 수집 | `vla_lab/scripts/oracle.py`(`T3_CLOSE`), `collect_oracle.py --t3-close`, `vla_lab/exp/n_exp.sh` |
+| C | T4 오라클이 서랍 손잡이를 0.19 m 당기게 함(기존 0.14 m)하고 T4 시범 50개를 새로 수집 | `collect_oracle.py --t4-pull`, `vla_lab/exp/c_collect.sh` |
+| I | 평가 때 flow sampling의 시작 잡음을 0으로 | `vla_lab/scripts/eval_smolvla_r2.py --noise zero` |
+
+H의 위치 읽기 회귀는 학습 시범의 시작 프레임과, 그 시범에 기록된 물체 시작 위치로 맞췄습니다. 학습 데이터에는 그 시범을 빼고 맞춘 회귀의 값(leave-one-out)을 넣었습니다. 평가 때는 카메라 영상만 씁니다(시작 프레임 → 4개 수, 에피소드마다 한 번).
+
+## 사용한 시범 수와 자원
+
+- **학습 시범: 500개(과업당 50개).** T1·T2·T5~T10은 baseline 시범, T3는 N의 시범, T4는 C의 시범입니다. 모두 seed 0~9999 범위에서 수집했습니다.
+- 그 밖에 baseline의 T3 시범 50개가 위치 읽기 회귀를 맞추는 데 쓰였습니다. 그래서 과업당 시범은 최대 100개(T3)입니다.
+- **학습:** `lerobot/smolvla_base`에서 시작, 100,000 step, batch 16, lr 1e-4, 학습 seed 1000, vision-language 부분은 동결(SmolVLA 기본값). 13시간 7분(RTX 6000 Ada 1장).
+- **최대 VRAM(nvidia-smi):** 학습 8,924 MiB, 평가 5,993 MiB(평가 프로세스 하나).
+
+## 재현 순서 (데이터 → 학습 → 평가)
+
+환경과 경로는 실습 매뉴얼과 같습니다(Isaac Sim 5.1.0, IsaacLab 2.3.0, LeRobot). `vla_lab/exp/*.sh`는 conda 환경 `vla-lab`을 확인하고 `vla_lab/exp/env.sh`의 경로를 씁니다. 경로는 baseline 시범 `~/datasets/vla_lab`, 실험 데이터 `~/datasets/vla_lab_exp`, 학습·평가 결과 `~/vla_lab_runs`입니다. GPU 번호는 `GPU=`로 줍니다.
+
+1. **baseline 시범(실습 매뉴얼 그대로).** 과업마다 시범 50개를 수집하고 변환합니다. 원시 기록 `oracle_raw`는 2·3단계가 다시 읽으므로 지우지 않습니다.
+   ```bash
+   for T in T1 T2 T3 T4 T5 T6 T7 T8 T9 T10; do
+       ./vla_lab/collect_oracle.sh --task $T --num-demos 50 --seed-start 0
+       ./export_dataset.sh --output ~/datasets/vla_lab/$T/oracle --format rby1 --validate
+   done
+   ```
+2. **E: 4번째 영상과 E 모델.** E 모델은 3단계에서 vision token을 뽑는 데만 씁니다(vision 부분이 동결이므로 smolvla_base와 같은 token).
+   ```bash
+   ./vla_lab/exp/e_build.sh export && ./vla_lab/exp/e_build.sh merge
+   GPU=0 ./vla_lab/exp/train_def.sh E                 # -> ~/vla_lab_runs/expE_fovea
+   ```
+3. **H: 위치 읽기 회귀와 20칸 상태 데이터.**
+   ```bash
+   GPU=0 ./vla_lab/exp/r2_build.sh readout           # -> ~/datasets/vla_lab_exp/H/readout/object_readout.npz
+   ./vla_lab/exp/r2_build.sh hdata                   # -> ~/datasets/vla_lab_exp/H/<과업>/oracle (20칸)
+   ```
+4. **C: T4 시범 50개(당김 0.19 m).**
+   ```bash
+   ./vla_lab/exp/c_collect.sh && ./vla_lab/exp/e_build.sh export_c    # -> ~/datasets/vla_lab_exp/C4/T4/oracle
+   ```
+5. **N: T3 시범 50개(닫는 축 +y).**
+   ```bash
+   GPU=0 ./vla_lab/exp/n_exp.sh trycollect           # 앞 10개 seed로 시험한 뒤 50개까지
+   ./vla_lab/exp/n_exp.sh c4 && ./vla_lab/exp/n_exp.sh build N=1 C=1
+   ```
+6. **HN 데이터와 학습.** 학습이 끝나면 `fovea_windows.json`과 `object_readout.npz`가 모델 폴더에 복사됩니다.
+   ```bash
+   GPU=0 ./vla_lab/exp/hn_exp.sh build && ./vla_lab/exp/hn_exp.sh check
+   GPU=0 ./vla_lab/exp/hn_train.sh                   # -> ~/vla_lab_runs/expHN_state/checkpoints/last/pretrained_model
+   ```
+7. **평가.** 위의 평가 명령에서 `--policy-path`를 `~/vla_lab_runs/expHN_state/checkpoints/last/pretrained_model`로 바꿉니다. `--noise zero`는 그대로 둡니다.
+
+`vla_lab/exp/`의 나머지 파일은 비교 실험(B, D, F, G, L, M 등)과 실험 대기열(`*_chain.sh`), 그 시험(`*_test.sh`, `*_mock.sh`)입니다. 대기열은 판정 스크립트를 이 저장소 밖(`DIAG`)에서 읽으므로 이 저장소만으로는 돌지 않습니다. 위 재현 순서에는 필요하지 않습니다.
+
+---
+
 # Lightwheel RB-Y1 Transfer
 
 Lightwheel의 **Lightwheel-Tasks-X7S에서 선정한 LIBERO task 10개를 RB-Y1 로봇용 Isaac Sim 환경으로 구성**한 프로젝트입니다. T1\~T10 장면 실행, 양팔 키보드 조작, 원본 기준의 자동 성공 판정, LeRobot 형식의 시연 데이터 수집을 지원합니다.
