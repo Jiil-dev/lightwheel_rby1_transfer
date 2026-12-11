@@ -377,14 +377,34 @@ def vertical_retreat(o, side, R, stage="retreat"):
     yield from o.joint_home(side, stage=stage)
 
 
+T3_CLOSE = None  # deg; None = close across the bottle's narrow axis (the course default). Experiment N
+                 # (collect_oracle.py --t3-close): the closing axis at this fixed angle in the robot frame's x-y plane
+
+
+def t3_fixed_R(angle_deg):
+    """Vertical hand whose closing axis points along `angle_deg` (0 = +x, 90 = +y): one rotation for every
+    layout, with no nearest-yaw choice and no flip, so that the arm pose depends on the bottle's position only."""
+    a = math.radians(angle_deg)
+    return frame(-UP, [math.cos(a), math.sin(a), 0.0])
+
+
 def plan_T3(o):
     side = "left"
     obj = "ketchup"
-    _, Rk = o.env.object_pose(o.env.success_key(obj))
-    narrow = Rk[:, 1] if size_of(o, obj)[1] < size_of(o, obj)[0] else Rk[:, 0]
     basket = o.env.object_center("basket")
-    R = vertical_mount_clear(o, side, np.r_[narrow[:2], 0.0], o.env.object_center(obj), basket,
-                             size_of(o, "basket")[:2].max() / 2 + 0.01)
+    keep_out = size_of(o, "basket")[:2].max() / 2 + 0.01
+    if T3_CLOSE is None:
+        _, Rk = o.env.object_pose(o.env.success_key(obj))
+        narrow = Rk[:, 1] if size_of(o, obj)[1] < size_of(o, obj)[0] else Rk[:, 0]
+        R = vertical_mount_clear(o, side, np.r_[narrow[:2], 0.0], o.env.object_center(obj), basket, keep_out)
+    else:
+        R = t3_fixed_R(T3_CLOSE)
+        tip = o.env.object_center(obj)[:2] + 0.089 * R[:2, 1]      # the left hand's D405 mount (ee +y)
+        if np.linalg.norm(tip - basket[:2]) < keep_out:
+            # the mount would reach over the basket: this layout is not attempted with the fixed direction
+            # (the attempt ends without success and the collector skips the seed)
+            o.log.append(("t3_close_mount_over_basket", round(float(np.linalg.norm(tip - basket[:2])), 4), 0.0, []))
+            return
     yield from grasp_top(o, side, obj, R, depth=0.03, lift_to=basket[3] + size_of(o, obj)[2] + 0.06)
     yield from basket_drop(o, side, obj, basket, R)
     yield from o.home(side)

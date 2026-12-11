@@ -43,6 +43,9 @@ p.add_argument("--approach-offset", type=float, default=0.0,
                     "the recorded action stays the oracle's unperturbed command. 0 = off (the course default)")
 p.add_argument("--t4-pull", type=float, help="(experiment, T4) metres the hand pulls the drawer handle back (default 0.14)")
 p.add_argument("--t9-push", type=float, help="(experiment G, T9) metres past the closed position of the last drawer push (default 0.012)")
+p.add_argument("--t3-close", type=float,
+               help="(experiment N, T3) fixed angle (deg, robot frame: 0 = +x, 90 = +y) of the hand's closing axis; "
+                    "default: the closing axis follows the bottle's narrow axis")
 p.add_argument("--takeover-policy", type=Path,
                help="(experiment F) pretrained_model folder: this policy drives from the reset and the oracle takes over "
                     "(tasks T2 T3 T7 T10). Replaces --num-demos by the sum of --takeover-quota")
@@ -60,6 +63,8 @@ if a.t4_pull is not None and a.task != "T4":
     p.error("--t4-pull applies to T4 only")
 if a.t9_push is not None and a.task != "T9":
     p.error("--t9-push applies to T9 only")
+if a.t3_close is not None and a.task != "T3":
+    p.error("--t3-close applies to T3 only")
 TAKEOVER_TASKS = ("T2", "T3", "T7", "T10")
 quota = None
 if a.takeover_policy is not None:
@@ -67,6 +72,8 @@ if a.takeover_policy is not None:
         p.error(f"--takeover-policy applies to {' '.join(TAKEOVER_TASKS)} only")
     if a.approach_offset > 0:
         p.error("--takeover-policy and --approach-offset are separate experiments")
+    if a.t3_close is not None:
+        p.error("--takeover-policy and --t3-close are separate experiments (the takeover oracle keeps the aligned grasp)")
     quota = {k: int(v) for k, v in (kv.split("=") for kv in a.takeover_quota.split(","))}
     if set(quota) != {"approach", "miss", "held"}:
         p.error("--takeover-quota needs approach=..,miss=..,held=..")
@@ -98,6 +105,8 @@ if a.t4_pull is not None:
     oracle_module.T4_PULL = a.t4_pull
 if a.t9_push is not None:
     oracle_module.T9_PUSH = a.t9_push
+if a.t3_close is not None:
+    oracle_module.T3_CLOSE = a.t3_close
 
 video_on = bool(a.video or a.video_all)
 env = sim_env.TaskEnv(app, a.task, joint_speed=a.joint_speed, front_video_size=(1280, 720) if video_on else None)
@@ -124,6 +133,8 @@ if a.t4_pull is not None:
     oracle_info["t4_pull_m"] = a.t4_pull
 if a.t9_push is not None:
     oracle_info["t9_push_m"] = a.t9_push
+if a.t3_close is not None:
+    oracle_info["t3_close_deg"] = a.t3_close
 policy = None
 if quota is not None:
     # The driving policy, loaded and stepped exactly as in eval_smolvla.py.
