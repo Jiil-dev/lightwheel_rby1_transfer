@@ -1,6 +1,8 @@
 # Shared settings of plan addendum DEF (experiments D, E, F and the final model). Sourced, not run.
 source "$(dirname -- "${BASH_SOURCE[0]}")/env.sh"
-DEF_TASKS="T2 T3 T7 T10"            # selection tasks = tasks with takeover demonstrations
+DEF_TASKS="T2 T3 T7 T10"            # selection tasks: the evaluations of D, E, F and the control run on these four
+F_TASKS="T2 T3 T10"                 # tasks of the takeover and control collections (plan change 3, 12-03: T7 dropped,
+                                    # the re-plan-10 A policy reaches its takeover states in 4 of 40 rollouts)
 A_RUN=expA_steps100k                # the policy that drives the takeover rollouts (experiment A, last checkpoint)
 F_SEED_START=1000                   # layout seeds of the new demonstrations (0-71 are used; evaluation seeds are 100000+)
 F_QUOTA="approach=20,miss=20,held=10"

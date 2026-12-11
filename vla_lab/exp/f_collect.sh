@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Experiment F, step 1: new demonstrations of T2 T3 T7 T10, layout seeds from 1000.
+# Experiment F, step 1: new demonstrations of $F_TASKS (T2 T3 T10; T7 dropped by plan change 3), layout seeds from 1000.
 #   GPU=0 ./vla_lab/exp/f_collect.sh takeover T2   # the A policy drives (re-plan 10), the oracle takes over; 20 approach + 20 miss + 10 held
 #   GPU=0 ./vla_lab/exp/f_collect.sh control  T2   # count-matched control: 50 ordinary oracle demonstrations, same seed range
 #   GPU=0 ./vla_lab/exp/f_collect.sh probe         # 12 held-out T2 approach-offset demonstrations (seeds 60-71) for diagnosis/probe_offset.py
@@ -10,7 +10,7 @@
 # EXPECT=<n> (set by the queue): fail unless the task ends with exactly n saved demonstrations.
 source "$(dirname -- "${BASH_SOURCE[0]}")/def_env.sh"
 MODE="${1:-}"; shift || true
-TASKS="$DEF_TASKS"
+TASKS="$F_TASKS"
 if [[ "${1:-}" =~ ^T[0-9]+$ ]]; then TASKS="$1"; shift; fi
 export CUDA_VISIBLE_DEVICES="${GPU:-0}"
 run() {   # run <vram log name> <collect log> <collector arguments ...>

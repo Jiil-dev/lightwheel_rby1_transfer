@@ -6,10 +6,13 @@
 #   ./vla_lab/exp/def_chain.sh f        # GPU 0: probe demos -> takeover collection -> control collection -> D side check (4 tasks)
 #                                       #        -> (when the control data is merged) control training -> control evaluation -> D side check (T5, T9)
 #   ./vla_lab/exp/def_chain.sh cpu      # converts, validates and prunes each new task after its collection; merges F and Fc
+#       (collections run on $F_TASKS = T2 T3 T10 since plan change 3; evaluations stay on $DEF_TASKS = T2 T3 T7 T10)
 #   ./vla_lab/exp/def_chain.sh final0   # GPU 0: final training (if needed) -> final evaluations, half A -> B@10 and B@50 (T10 T8)
 #   ./vla_lab/exp/def_chain.sh final1   # GPU 1: B@50 and B@10 (T1 T2 T3) -> final evaluations, half B -> base@10 (T1 T2 T3, then T10 T8)
 #       (an evaluation with re-plan interval 10 of a model that fails often takes about twice as long as with 50:
 #        only two of the B evaluations go before the final ones, so that the final evaluations are not held up)
+#   ./vla_lab/exp/def_chain.sh side1    # GPU 1, one step: the D side check (4 tasks) of lane f, while GPU 1 waits for the F data
+#   ./vla_lab/exp/def_chain.sh side25   # GPU 1: the D side check (T5 T9, 25 episodes) and the side verdict, lane f's last steps
 #   ./vla_lab/exp/def_chain.sh g        # GPU 1, spare experiment G (plan revision 1, section 8; only under its start condition):
 #                                       #        T9 collection -> conversion and merge -> training (25k) -> T9 evaluation
 #
@@ -106,8 +109,8 @@ lane_f() {   # GPU 0
     waitfor c_sub5
     local T
     heavy f_probe_collect env GPU=0 EXPECT=12 "$EXP/f_collect.sh" probe
-    for T in $DEF_TASKS; do heavy "f_collect_$T" env GPU=0 EXPECT=50 "$EXP/f_collect.sh" takeover "$T"; done
-    for T in $DEF_TASKS; do heavy "fc_collect_$T" env GPU=0 EXPECT=50 "$EXP/f_collect.sh" control "$T"; done
+    for T in $F_TASKS; do heavy "f_collect_$T" env GPU=0 EXPECT=50 "$EXP/f_collect.sh" takeover "$T"; done
+    for T in $F_TASKS; do heavy "fc_collect_$T" env GPU=0 EXPECT=50 "$EXP/f_collect.sh" control "$T"; done
     heavy d_side evalrun 0 "$A_RUN" eval_expA_n10_side side "T1 T4 T6 T8" --n-action-steps 10
     if waitfor fc_merge; then
         heavy fc_train env GPU=0 "$EXP/train_def.sh" Fc
@@ -117,11 +120,20 @@ lane_f() {   # GPU 0
     heavy d_side25 evalrun 0 "$A_RUN" eval_expA_n10_side25 side "T5 T9" --n-action-steps 10 --episodes 25
     [[ -f "$CH/d_side.done" && -f "$CH/d_side25.done" ]] && step d_side_verdict verdict side eval_expA_n10_side eval_expA_n10_side25
 }
+lane_side1() {   # GPU 1, added 12-03 19:20: lane f's D side check (4 tasks) run while GPU 1 waits for the F data.
+    # Same evaluation as in lane f, other GPU (same model of card). Lane f then finds d_side.done and skips it.
+    heavy d_side evalrun 1 "$A_RUN" eval_expA_n10_side side "T1 T4 T6 T8" --n-action-steps 10
+}
+lane_side25() {   # GPU 1, added 12-03 20:50: lane f's last step (D side check, T5 T9, 25 episodes) and the side verdict,
+    # run while GPU 1 waits for the F data. Lane f then finds both markers and skips them.
+    heavy d_side25 evalrun 1 "$A_RUN" eval_expA_n10_side25 side "T5 T9" --n-action-steps 10 --episodes 25
+    [[ -f "$CH/d_side.done" && -f "$CH/d_side25.done" ]] && step d_side_verdict verdict side eval_expA_n10_side eval_expA_n10_side25
+}
 lane_cpu() {
     local X P T all
     for X in F Fc; do
         P="$(echo "$X" | tr 'A-Z' 'a-z')"; all=1
-        for T in $DEF_TASKS; do
+        for T in $F_TASKS; do
             if waitfor "${P}_collect_$T"; then
                 memwait; step "${P}_export3_$T" expendable "$EXP/f_build.sh" export3 "$X" "$T" || all=0
                 memwait; step "${P}_export4_$T" expendable "$EXP/f_build.sh" export4 "$X" "$T"
@@ -167,9 +179,9 @@ lane_final1() {   # GPU 1
 }
 
 case "${1:-}" in
-    e|f|cpu|g|final0|final1)
+    e|f|cpu|g|final0|final1|side1|side25)
         log "lane $1 start, branch $(git -C "$REPO" branch --show-current) @ $(git -C "$REPO" rev-parse --short HEAD)"
         "lane_$1"; log "lane $1 finished" ;;
     count) heavy_count ;;
-    *) echo "usage: def_chain.sh e|f|cpu|g|final0|final1|count" >&2; exit 2 ;;
+    *) echo "usage: def_chain.sh e|f|cpu|g|final0|final1|side1|side25|count" >&2; exit 2 ;;
 esac

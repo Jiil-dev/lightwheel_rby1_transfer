@@ -72,10 +72,11 @@ n_images = sum(1 for k in policy.config.input_features if k.startswith("observat
 if n_images != len(R.CAMERA_KEYS) + (fovea_window is not None):
     sys.exit(f"The model expects {n_images} images but this evaluation provides {len(R.CAMERA_KEYS) + (fovea_window is not None)} "
              f"({fovea.FILE} {'found' if fovea_cfg is not None else 'not found'} in {a.policy_path}).")
-if fovea_window is not None:
-    print(f"FOVEA window {fovea_window} of the front image -> observation.images.{fovea.KEY} ({fovea.SIZE} px)", flush=True)
+# On the POLICY line: eval_smolvla.sh passes only lines starting with POLICY, [T or TASK_SUMMARY.
+fovea_note = (f"; FOVEA window {fovea_window} of the front image -> observation.images.{fovea.KEY} ({fovea.SIZE} px)"
+              if fovea_window is not None else "")
 print(f"POLICY {a.policy_path} loaded in {time.monotonic() - t_load:.1f} s; chunk {policy.config.chunk_size}, "
-      f"n_action_steps {policy.config.n_action_steps}; horizon {horizon} steps", flush=True)
+      f"n_action_steps {policy.config.n_action_steps}; horizon {horizon} steps{fovea_note}", flush=True)
 
 
 def observation():

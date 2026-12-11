@@ -42,10 +42,10 @@ case "$TEST" in
         rm -rf "$RUNS/test_eval_expE" "$RUNS/test_eval_expA"
         ./vla_lab/eval_smolvla.sh --policy-path "$RUNS/test_expE_fovea/checkpoints/last/pretrained_model" --output "$RUNS/test_eval_expE" \
             --tasks "T2" --episodes 2 --no-video 2>&1 | tee "$RUNS/test_eval_expE.log"
-        grep -q "^FOVEA window" "$RUNS/test_eval_expE.log" || { echo "FAIL: the fovea input was not switched on" >&2; exit 1; }
+        grep -q "^POLICY .*; FOVEA window" "$RUNS/test_eval_expE.log" || { echo "FAIL: the fovea input was not switched on" >&2; exit 1; }
         ./vla_lab/eval_smolvla.sh --policy-path "$RUNS/$A_RUN/checkpoints/last/pretrained_model" --output "$RUNS/test_eval_expA" \
             --tasks "T2" --episodes 2 --no-video 2>&1 | tee "$RUNS/test_eval_expA.log"
-        ! grep -q "^FOVEA window" "$RUNS/test_eval_expA.log" || { echo "FAIL: fovea input on for a three-image model" >&2; exit 1; }
+        ! grep -q "FOVEA window" "$RUNS/test_eval_expA.log" || { echo "FAIL: fovea input on for a three-image model" >&2; exit 1; }
         [[ -f "$RUNS/test_eval_expE/T2/summary.json" && -f "$RUNS/test_eval_expA/T2/summary.json" ]] ;;
     f_off)
         rm -rf "$TD/off"; mkdir -p "$TD/off"

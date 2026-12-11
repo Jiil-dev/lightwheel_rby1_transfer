@@ -41,7 +41,7 @@ case "$MODE" in
     merge)
         INPUTS=()
         for B in $ALL_TASKS; do INPUTS+=("$BASE_DATA/$B/oracle"); done
-        for B in $DEF_TASKS; do INPUTS+=("$EXP_DATA/$X/$B/$NAME"); done
+        for B in $F_TASKS; do INPUTS+=("$EXP_DATA/$X/$B/$NAME"); done
         ./run_python.sh vla_lab/scripts/merge_datasets.py --inputs "${INPUTS[@]}" \
             --output "$EXP_DATA/$X/merged/RBY1-T1-T10-$X" --repo-id "local/RBY1-T1-T10-$X"
         ./run_python.sh vla_lab/scripts/summarize_dataset.py --root "$EXP_DATA/$X/merged/RBY1-T1-T10-$X" | tee "$EXP_DATA/$X/merged/summary.txt" ;;

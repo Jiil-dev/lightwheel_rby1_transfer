@@ -32,8 +32,8 @@ for T in $ALL_TASKS; do
     elif [[ "$T" == T9 && "$G" == 1 ]]; then INPUTS+=("$EXP_DATA/G$S/T9/oracle")
     elif [[ "$E" == 1 ]]; then INPUTS+=("$EXP_DATA/E/$T/oracle"); else INPUTS+=("$BASE_DATA/$T/oracle"); fi
 done
-if [[ "$F" == 1 ]]; then for T in $DEF_TASKS; do INPUTS+=("$EXP_DATA/F$S/$T/takeover"); done; fi
-if [[ "$X" == 1 ]]; then for T in $DEF_TASKS; do INPUTS+=("$EXP_DATA/Fc$S/$T/extra"); done; fi
+if [[ "$F" == 1 ]]; then for T in $F_TASKS; do INPUTS+=("$EXP_DATA/F$S/$T/takeover"); done; fi
+if [[ "$X" == 1 ]]; then for T in $F_TASKS; do INPUTS+=("$EXP_DATA/Fc$S/$T/extra"); done; fi
 for D in "${INPUTS[@]}"; do [[ -f "$D/meta/info.json" ]] || { echo "$D 가 없습니다 (먼저 변환)." >&2; exit 2; }; done
 mkdir -p "$OUT"
 ./run_python.sh vla_lab/scripts/merge_datasets.py --inputs "${INPUTS[@]}" \
