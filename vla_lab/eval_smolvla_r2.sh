@@ -2,7 +2,8 @@
 # Team 07 evaluator: the same wrapper as eval_smolvla.sh, but it runs vla_lab/scripts/eval_smolvla_r2.py, which adds
 # the fourth image (fovea_windows.json in the model folder), the object readout (20-D state when the model folder
 # holds object_readout.npz) and the start-noise option (--noise zero, or eval_options.json in the model folder).
-# For a model folder without these files it behaves as eval_smolvla.py. eval_smolvla.sh / eval_smolvla.py are unchanged.
+# For a model folder without these files it behaves as eval_smolvla.py. eval_smolvla.sh is unchanged; eval_smolvla.py only
+# gained the optional fovea input of experiment E (a model folder without fovea_windows.json is evaluated as before).
 #   ./vla_lab/eval_smolvla_r2.sh --policy-path <RUN_FOLDER>/checkpoints/last/pretrained_model --output <EVAL_DIR>
 #   ./vla_lab/eval_smolvla_r2.sh --policy-path ... --output ... --tasks "T2 T3" --episodes 2 --noise zero
 set -euo pipefail

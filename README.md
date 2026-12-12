@@ -24,17 +24,23 @@
 가중치(최종 모델 1개의 `pretrained_model` 폴더): **https://huggingface.co/jiildev/rby1-smolvla-team07-hn**
 
 ```bash
-cd ~/lightwheel_rby1_transfer          # 이 저장소
+# 0) 코드: 홈 폴더 바로 아래(rby1-sim-isaac 옆)에 새 이름으로 받습니다
+git clone https://github.com/Jiil-dev/lightwheel_rby1_transfer ~/team07_lightwheel_rby1_transfer
+# 1) 가중치
 hf download jiildev/rby1-smolvla-team07-hn --local-dir ~/vla_lab_runs/team07_hn/pretrained_model
+# 2) 평가 (T1~T10 각 50회)
+cd ~/team07_lightwheel_rby1_transfer
 ./vla_lab/eval_smolvla_r2.sh \
     --policy-path ~/vla_lab_runs/team07_hn/pretrained_model \
     --output ~/vla_lab_runs/eval_team07_hn \
-    --noise zero
+    --n-action-steps 50 --noise zero
 ```
 
+- 수업 매뉴얼은 저장소 네 개를 모두 홈 폴더 바로 아래에 둡니다. 그래서 `~/lightwheel_rby1_transfer`는 수업 저장소이고, 이 저장소는 다른 이름으로 받습니다. 스크립트가 이 저장소의 상위 폴더에서 `rby1-sim-isaac`을 찾고 `.assets` 링크를 스스로 만듭니다. `rby1-sim-isaac`이 홈 폴더 바로 아래에 없으면 평가 명령 앞에 `RBY1_REPOS_ROOT=<그 상위 폴더>`를 붙입니다.
 - `hf`가 없는 `huggingface_hub` 판에서는 `huggingface-cli download`로 같은 인자를 씁니다.
-- 평가기는 `eval_smolvla.sh`와 같은 형식의 `eval_smolvla_r2.sh`입니다. 이 모델은 4번째 영상과 20칸 상태를 받으므로 수업의 `eval_smolvla.sh`로는 돌지 않습니다. `--tasks`, `--episodes` 등 다른 인자는 `eval_smolvla.sh`와 같습니다.
-- 바꾼 추론 설정은 `--noise zero` 하나입니다(flow sampling의 시작 잡음을 0으로). 모델 폴더의 `eval_options.json`도 같은 값을 담고 있습니다. `n_action_steps` 등 나머지는 학습 설정 그대로입니다.
+- 평가기는 `eval_smolvla.sh`와 같은 형식의 `eval_smolvla_r2.sh`입니다. 이 모델은 4번째 영상과 20칸 상태를 받으므로 수업의 `eval_smolvla.sh`로는 돌지 않습니다. `--tasks`, `--episodes`, `--seeds-dir` 등 다른 인자는 `eval_smolvla.sh`와 같습니다.
+- 바꾼 추론 설정은 `--noise zero` 하나입니다(flow sampling의 시작 잡음을 0으로). 모델 폴더의 `eval_options.json`도 같은 값을 담고 있습니다. `--n-action-steps 50`은 학습 설정과 같은 값이며, 수업 예시 명령과 같은 모양으로 적었습니다.
+- 평가 중에 `[Error] ... [py stderr]`로 시작하는 줄이 두 번 나올 수 있습니다(`torch_dtype` 경고, NumPy 배열 경고). 둘 다 경고이며 결과와 관계없습니다.
 - 모델 폴더에는 가중치 외에 `fovea_windows.json`(4번째 영상의 과업별 창)과 `object_readout.npz`(물체 위치 읽기)가 있고, 평가기가 이 파일을 찾아 씁니다.
 
 ## 최종 모델에 들어간 변경 (6가지)
